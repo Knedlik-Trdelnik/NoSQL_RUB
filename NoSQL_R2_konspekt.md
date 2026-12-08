@@ -1,6 +1,6 @@
 # NoSQL · Рубежный контроль №2: конспект
 
-**Разделы:** [Cassandra](#часть-1-wide-column-и-cassandra) (1–12) · [Neo4j и графы](#часть-2-графовые-базы-и-neo4j) (13–23) · [Выбор хранилищ](#часть-3-выбор-хранилищ) (24–25) · [Шпаргалка](#шпаргалка)
+**Разделы:** [Cassandra](#часть-1-wide-column-и-cassandra) (1–12) · [Neo4j и графы](#часть-2-графовые-базы-и-neo4j) (13–22) · [Выбор хранилищ](#часть-3-выбор-хранилищ) (24–25) · [Шпаргалка](#шпаргалка)
 
 ---
 
@@ -381,10 +381,15 @@ WITH replication = {
 
 ### Сценарий (3 узла, RF = 3)
 
+```sql
+CREATE KEYSPACE lab WITH replication =
+  {'class': 'NetworkTopologyStrategy', 'dc1': 3};   -- имя ЦОД из nodetool status
+```
+
 ```bash
-nodetool status                 # все UN
+docker exec cassandra1 nodetool status   # все UN
 docker stop cassandra3
-nodetool status                 # cassandra3 стал DN
+docker exec cassandra1 nodetool status   # cassandra3 стал DN
 ```
 
 ```sql
@@ -396,9 +401,9 @@ SELECT ...;
 
 ```bash
 docker start cassandra3
-nodetool status                 # снова UN
-nodetool tpstats                # активность, в том числе hints
-nodetool repair campus
+docker exec cassandra1 nodetool status        # снова UN
+docker exec cassandra1 nodetool tpstats       # активность, в том числе hints
+docker exec cassandra3 nodetool repair lab
 ```
 
 Обозначения: первая буква `U`/`D` (Up/Down), вторая `N`/`J`/`L`/`M` (Normal/Joining/Leaving/Moving). Также видны Load, Tokens, Owns, Host ID, Rack.
@@ -493,6 +498,8 @@ nodetool proxyhistograms                             # задержки коор
 nodetool tpstats                                     # pending, dropped
 nodetool compactionstats
 ```
+
+`tablehistograms`, `tablestats`, `toppartitions` и `tpstats` показывают данные одного узла, поэтому их нужно снять на каждом.
 
 Плюс CPU, диск, сеть **по каждому узлу**; p50/p95/p99 и throughput на клиенте.
 
@@ -662,7 +669,7 @@ DETACH DELETE t;
 ```
 :begin
 CREATE (:Team {teamId: 'T9'});
-CREATE (:Employee {employeeId: 'E1'});   // нарушает уникальность → ошибка
+CREATE (:Employee {employeeId: 'E1'});   // E1 уже есть → ошибка уникальности
 :rollback
 ```
 
@@ -861,65 +868,6 @@ SCC учитывает направление (из каждой вершины 
 
 ---
 
-## 23. Property graph и RDF
-
-Факт: Анна состоит в команде «Платформа».
-
-### Property graph
-
-```cypher
-(:Employee {employeeId:'E1', name:'Анна'})-[:MEMBER_OF {role:'developer'}]->
-(:Team {teamId:'T1', name:'Платформа'})
-```
-
-### RDF (тройки субъект–предикат–объект, Turtle)
-
-```turtle
-@prefix ex: <http://example.org/> .
-
-ex:employee-E1 a ex:Employee ;
-    ex:name "Анна" ;
-    ex:memberOf ex:team-T1 .
-
-ex:team-T1 a ex:Team ;
-    ex:name "Платформа" .
-```
-
-### SPARQL и Cypher
-
-```sparql
-PREFIX ex: <http://example.org/>
-SELECT ?employeeName ?teamName WHERE {
-  ?e ex:memberOf ?t .
-  ?e ex:name ?employeeName .
-  ?t ex:name ?teamName .
-}
-```
-
-```cypher
-MATCH (e:Employee)-[:MEMBER_OF]->(t:Team)
-RETURN e.name, t.name;
-```
-
-Общая переменная `?t` соединяет тройки, как общая вершина `t` соединяет шаблон.
-
-| Property graph | RDF |
-|---|---|
-| свойства внутри вершин и связей | всё является тройками |
-| локальные идентификаторы, свои ключи | глобальные IRI |
-| обход и приложения | интеграция данных, онтологии |
-
-**Роль на связи** в классическом RDF требует промежуточного ресурса (или RDF-star):
-
-```turtle
-ex:membership-1 a ex:Membership ;
-    ex:employee ex:employee-E1 ;
-    ex:team ex:team-T1 ;
-    ex:role "developer" .
-```
-
----
-
 # Часть 3. Выбор хранилищ
 
 ## 24. Сеть проката оборудования
@@ -955,6 +903,11 @@ RETURN DISTINCT x;
 **Чтение по времени:**
 
 ```sql
+CREATE TABLE readings_by_sensor (
+    sensor_id text, day date, ts timestamp, value double,
+    PRIMARY KEY ((sensor_id, day), ts)
+) WITH CLUSTERING ORDER BY (ts DESC);
+
 SELECT ts, value FROM readings_by_sensor
 WHERE sensor_id = ? AND day = ? AND ts >= ? AND ts < ?;
 ```
@@ -962,6 +915,13 @@ WHERE sensor_id = ? AND day = ? AND ts >= ? AND ts < ?;
 **Аналитика (ClickHouse):**
 
 ```sql
+CREATE TABLE readings (
+    greenhouse_id String, sensor_id String,
+    metric LowCardinality(String), ts DateTime, value Float64
+) ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (sensor_id, ts);
+
 SELECT greenhouse_id, toStartOfDay(ts) AS d, avg(value), max(value)
 FROM readings
 WHERE metric = 'temperature' AND ts >= '2026-04-01' AND ts < '2026-10-01'
